@@ -1,0 +1,57 @@
+using Godot;
+using YooAsset;
+using System;
+using System.Threading;
+
+public partial class Main : Node
+{
+    public override async void _Ready()
+    {
+        var smoke = Array.Exists(OS.GetCmdlineUserArgs(), arg => arg == "--smoke-test");
+        try
+        {
+            var package = YooAssets.CreatePackage("DefaultPackage");
+            var other = YooAssets.CreatePackage("Second");
+            if (smoke)
+            {
+                const string packPath = "user://demo-test.pck";
+                using (var packer = new PckPacker())
+                {
+                    if (packer.PckStart(packPath) != Error.Ok ||
+                        packer.AddFileFromBuffer("res://DLC/demo.bytes", new byte[] { 19, 91 }) != Error.Ok ||
+                        packer.Flush() != Error.Ok) throw new Exception("PCK build failed");
+                }
+                YooAssets.MountTrustedPack(packPath);
+                other.Register("Raw", "res://DLC/demo.bytes");
+                if (other.LoadRawFile("Raw") is not [19, 91]) throw new Exception("PCK content mismatch");
+            }
+            package.Register("Badge", "res://Demo/Badge.tscn", "ui");
+            package.Register("Alias", "res://Demo/Badge.tscn", "ui");
+            other.Register("Badge", "res://Demo/Main.tscn");
+            if (package.GetAssetInfos("ui").Count != 2 || !other.CheckLocationValid("Badge") ||
+                other.GetAssetInfo("Badge") == package.GetAssetInfo("Badge")) throw new Exception("Package isolation");
+            using var cancel = new CancellationTokenSource();
+            var first = package.LoadAssetAsync<PackedScene>("Badge", cancel.Token);
+            var stillNeeded = package.LoadAssetAsync<PackedScene>("Alias");
+            if (package.PendingCount != 1) throw new Exception("Duplicated request");
+            cancel.Cancel();
+            try { await first; throw new Exception("Cancellation ignored"); }
+            catch (OperationCanceledException) { }
+            using var handle = await stillNeeded;
+            using var another = package.LoadAssetSync<PackedScene>("Badge");
+            if (handle.AssetObject != another.AssetObject || package.HandleCount != 2) throw new Exception("Shared ownership");
+            var badge = handle.AssetObject.Instantiate<Label>();
+            AddChild(badge);
+            handle.Release();
+            if (package.UnloadUnusedAssets() != 0 || handle.IsValid) throw new Exception("Live asset was released");
+            another.Release();
+            if (package.UnloadUnusedAssets() != 1 || package.HandleCount != 0) throw new Exception("Stale handles");
+            badge.Text += "\n\n2 packages    /    2 aliases    /    1 shared request\nIndependent cancellation    /    0 retained handles";
+            GD.Print("YOOASSET_GODOT_PASS packages=2 requests=0 handles=0");
+            if (smoke) GetTree().Quit();
+        }
+        catch (Exception ex) { GD.PushError(ex.ToString()); GetTree().Quit(1); }
+    }
+    public override void _Process(double delta) => YooAssets.Update();
+    public override void _ExitTree() => YooAssets.Destroy();
+}

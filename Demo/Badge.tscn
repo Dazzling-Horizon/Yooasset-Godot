@@ -1,0 +1,10 @@
+[gd_scene format=3]
+
+[node name="Badge" type="Label"]
+offset_left = 48.0
+offset_top = 48.0
+offset_right = 1050.0
+offset_bottom = 350.0
+theme_override_colors/font_color = Color(0.4, 0.95, 0.85, 1)
+theme_override_font_sizes/font_size = 26
+text = "YooAsset  /  Godot .NET"

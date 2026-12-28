@@ -1,0 +1,12 @@
+.godot/
+.mono/
+bin/
+obj/
+.vs/
+.idea/
+artifacts/
+*.user
+*.pem
+*.key
+*.pfx
+*.tmp
