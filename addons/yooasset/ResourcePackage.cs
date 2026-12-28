@@ -20,6 +20,7 @@ public sealed class ResourcePackage : IDisposable
     private readonly Dictionary<string, TaskCompletionSource<Resource>> _pending = new(StringComparer.Ordinal);
     private readonly List<string> _frame = new();
     private bool _closed;
+    public bool IsDisposed => _closed;
     public string PackageName { get; }
     public PackageUpdates? Updates { get; private set; }
     public int PackageVersion => Updates?.ActiveVersion ?? 0;
@@ -145,7 +146,7 @@ public sealed class ResourcePackage : IDisposable
         if (entry.Asset is not T typed) throw new InvalidCastException($"{location} requires {typeof(T).Name}");
         entry.References++;
         HandleCount++;
-        return new AssetHandle<T>(typed, () => { entry.References--; HandleCount--; });
+        return new AssetHandle<T>(this, typed, () => { entry.References--; if (!_closed) HandleCount--; });
     }
 
     public int UnloadUnusedAssets()
@@ -177,6 +178,8 @@ public sealed class ResourcePackage : IDisposable
     {
         if (_closed) return;
         _closed = true;
+        YooAssets.Unregister(this);
+        HandleCount = 0;
         foreach (var (path, request) in _pending)
         {
             request.TrySetCanceled();

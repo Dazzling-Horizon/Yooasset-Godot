@@ -21,7 +21,7 @@ public readonly record struct DownloadProgress(int Completed, int Total, long By
 /// <summary>Signed content snapshots. The previous confirmed snapshot survives a failed launch.</summary>
 public sealed class PackageUpdates
 {
-    private sealed record State(int Current = 0, int Previous = 0, int Pending = 0, bool Trying = false);
+    private sealed record State(int Current = 0, int Previous = 0, int Pending = 0, bool Trying = false, int Rejected = 0);
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(45) };
     private readonly string _root, _key, _package, _platform;
@@ -32,6 +32,7 @@ public sealed class PackageUpdates
     private string BlobPath(ContentFile item) => Path.Combine(_root, "blobs", item.Blob);
     public int ActiveVersion { get; private set; }
     public int PendingVersion => _state.Pending;
+    public int RejectedVersion => _state.Rejected;
     public string? LastError { get; private set; }
     private bool _busy;
 
@@ -53,7 +54,7 @@ public sealed class PackageUpdates
         if (_state.Trying)
         {
             LastError = $"Unconfirmed launch of version {_state.Pending}. Rolling back.";
-            Save(_state with { Pending = 0, Trying = false });
+            Save(_state with { Pending = 0, Trying = false, Rejected = _state.Pending });
         }
         foreach (var version in new[] { _state.Pending, _state.Current, _state.Previous })
         {
@@ -73,7 +74,7 @@ public sealed class PackageUpdates
             }
         }
         if (_state.Pending != 0 && ActiveVersion == _state.Pending) Save(_state with { Trying = true });
-        else if (_state.Current != ActiveVersion) Save(new State(ActiveVersion));
+        else if (_state.Current != ActiveVersion) Save(new State(ActiveVersion, Rejected: _state.Rejected));
         else if (_state.Pending != 0) Save(_state with { Pending = 0 });
     }
 
@@ -81,6 +82,38 @@ public sealed class PackageUpdates
     {
         if (_state.Trying) Save(new State(ActiveVersion, _state.Current));
     }
+
+    public void AllowRetry(int version)
+    {
+        if (version <= 0 || version != RejectedVersion || _busy || _state.Trying)
+            throw new InvalidOperationException("Only a quarantined release can be retried.");
+        Save(_state with { Rejected = 0 });
+    }
+
+    private void CheckRelease(int version, byte[] bytes)
+    {
+        if (version < Math.Max(ActiveVersion, PendingVersion))
+            throw new InvalidDataException("Refusing an older version.");
+        if (version <= RejectedVersion && version != ActiveVersion)
+            throw new InvalidDataException($"Version {version} quarantined after an unconfirmed launch.");
+        var path = ManifestPath(version);
+        if (File.Exists(path))
+        {
+            var previous = File.ReadAllBytes(path);
+            try { Verify(previous); }
+            catch (Exception ex) when (ex is InvalidDataException or JsonException or CryptographicException or ArgumentException)
+            {
+                if (ActiveVersion == version || PendingVersion == version) throw;
+                return;
+            }
+            if (!SamePayload(previous, bytes))
+                throw new InvalidDataException($"Version {version} has different content. Increment the version number.");
+        }
+    }
+
+    public static bool SamePayload(byte[] first, byte[] second) =>
+        JsonSerializer.Deserialize<SignedManifest>(first)!.Payload.AsSpan()
+            .SequenceEqual(JsonSerializer.Deserialize<SignedManifest>(second)!.Payload);
 
     public string Resolve(string resPath) => _paths.GetValueOrDefault(resPath, resPath);
 
@@ -165,8 +198,7 @@ public sealed class PackageUpdates
         }
         var bytes = data.ToArray();
         var manifest = Verify(bytes);
-        if (manifest.Version < Math.Max(ActiveVersion, _state.Pending))
-            throw new InvalidDataException("Refusing an older version.");
+        CheckRelease(manifest.Version, bytes);
         var files = manifest.Files.DistinctBy(f => f.Blob).Where(f => !Cached(f)).ToArray();
         return new ResourceDownloader(this, server, bytes, manifest.Version, files);
     }
@@ -194,7 +226,8 @@ public sealed class PackageUpdates
         {
             token.ThrowIfCancellationRequested();
             if (_owner._busy || _owner._state.Trying) throw new InvalidOperationException("Busy or unconfirmed launch.");
-            if (Version <= Math.Max(_owner.ActiveVersion, _owner.PendingVersion)) return;
+            _owner.CheckRelease(Version, _manifest);
+            if (Version == Math.Max(_owner.ActiveVersion, _owner.PendingVersion) && _files.Length == 0) return;
             _owner._busy = true;
             try
             {
@@ -218,7 +251,7 @@ public sealed class PackageUpdates
                 if (!_owner.Verify(_manifest).Files.All(_owner.Cached))
                     throw new InvalidDataException("Missing or corrupt content after download.");
                 WriteAtomic(_owner.ManifestPath(Version), _manifest);
-                _owner.Save(_owner._state with { Pending = Version });
+                if (Version != _owner.ActiveVersion) _owner.Save(_owner._state with { Pending = Version });
             }
             finally { _owner._busy = false; }
         }

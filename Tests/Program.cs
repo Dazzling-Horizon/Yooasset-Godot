@@ -74,9 +74,17 @@ try
     Check(Boot().ActiveVersion == 2);
     pkg = Boot();
     Check(pkg.ActiveVersion == 1 && pkg.LastError != null);
+    await Reject(() => pkg.RequestPackageVersionAsync(url));
+    pkg = Boot();
+    Check(pkg.RejectedVersion == 2 && pkg.PendingVersion == 0);
+    pkg.AllowRetry(2);
     await (await pkg.RequestPackageVersionAsync(url)).BeginDownloadAsync();
     pkg = Boot();
     pkg.ConfirmLaunch();
+    Publish(2, 77);
+    await Reject(() => pkg.RequestPackageVersionAsync(url));
+    Publish(2, 88);
+    Check((await pkg.RequestPackageVersionAsync(url)).TotalDownloadCount == 0);
     var signed = JsonSerializer.Deserialize<SignedManifest>(responses["/latest.json"])!;
     signed.Signature[0] ^= 1;
     responses["/latest.json"] = JsonSerializer.SerializeToUtf8Bytes(signed);

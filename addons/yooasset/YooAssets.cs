@@ -37,14 +37,18 @@ public static class YooAssets
     }
     public static void DestroyPackage(string name)
     {
-        if (!Packages.Remove(name, out var package)) return;
+        TryGetPackage(name)?.Dispose();
+    }
+    internal static void Unregister(ResourcePackage package)
+    {
+        if (TryGetPackage(package.PackageName) != package) return;
+        Packages.Remove(package.PackageName);
         _snapshot = new List<ResourcePackage>(Packages.Values).ToArray();
         if (package == DefaultPackage) DefaultPackage = _snapshot.Length > 0 ? _snapshot[0] : null;
-        package.Dispose();
     }
     public static void Destroy()
     {
-        foreach (var package in _snapshot) DestroyPackage(package.PackageName);
+        foreach (var package in _snapshot) package.Dispose();
     }
 }
 
@@ -53,13 +57,15 @@ public sealed class AssetHandle<T> : IDisposable where T : Resource
 {
     private T? _asset;
     private Action? _release;
-    internal AssetHandle(T asset, Action release) { _asset = asset; _release = release; }
-    public bool IsValid => _asset != null && GodotObject.IsInstanceValid(_asset);
+    private ResourcePackage? _package;
+    internal AssetHandle(ResourcePackage package, T asset, Action release) { _package = package; _asset = asset; _release = release; }
+    public bool IsValid => _package is { IsDisposed: false } && _asset != null && GodotObject.IsInstanceValid(_asset);
     public T AssetObject => IsValid ? _asset! : throw new ObjectDisposedException(nameof(AssetHandle<T>));
     public void Release() => Dispose();
     public void Dispose()
     {
         _asset = null;
+        _package = null;
         var release = _release;
         _release = null;
         release?.Invoke();

@@ -27,6 +27,19 @@ try
     }
     var manifest = new PackageManifest(package, platform, int.Parse(number), files.ToArray());
     PackageUpdates.Validate(manifest);
+    var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+    var signed = new SignedManifest(bytes, signer.SignData(bytes, HashAlgorithmName.SHA256));
+    var latest = Path.Combine(output, "latest.json");
+    if (File.Exists(latest))
+    {
+        var old = JsonSerializer.Deserialize<SignedManifest>(File.ReadAllBytes(latest))!;
+        if (!signer.VerifyData(old.Payload, old.Signature, HashAlgorithmName.SHA256))
+            throw new InvalidDataException("Existing feed has a different signing key or a damaged signature.");
+        var prior = JsonSerializer.Deserialize<PackageManifest>(old.Payload)!;
+        if (prior.Package != package || prior.Platform != platform || prior.Version > manifest.Version ||
+            prior.Version == manifest.Version && !old.Payload.SequenceEqual(bytes))
+            throw new InvalidDataException("Use the same package and platform and increment the version for every change.");
+    }
     Directory.CreateDirectory(Path.Combine(output, "blobs"));
     foreach (var item in files)
     {
@@ -34,9 +47,7 @@ try
         if (Convert.ToHexString(SHA256.HashData(data)) != item.Sha256) throw new IOException("Source changed during build.");
         PackageUpdates.WriteAtomic(Path.Combine(output, "blobs", item.Blob), data);
     }
-    var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
-    var signed = new SignedManifest(bytes, signer.SignData(bytes, HashAlgorithmName.SHA256));
-    PackageUpdates.WriteAtomic(Path.Combine(output, "latest.json"), JsonSerializer.SerializeToUtf8Bytes(signed));
+    PackageUpdates.WriteAtomic(latest, JsonSerializer.SerializeToUtf8Bytes(signed));
     Console.WriteLine($"{package} {platform} v{number} OK ({files.Count} files)");
     return 0;
 }

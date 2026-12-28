@@ -14,6 +14,17 @@ public partial class Main : Node
             var other = YooAssets.CreatePackage("Second");
             if (smoke)
             {
+                using (var scoped = YooAssets.CreatePackage("Scoped")) { }
+                if (YooAssets.TryGetPackage("Scoped") != null) throw new Exception("Dispose did not unregister");
+                var replacement = YooAssets.CreatePackage("Scoped");
+                replacement.Register("Badge", "res://Demo/Badge.tscn");
+                using var scopedHandle = replacement.LoadAssetSync<PackedScene>("Badge");
+                replacement.Dispose();
+                if (scopedHandle.IsValid || replacement.HandleCount != 0) throw new Exception("Stale scoped handle");
+                var recreated = YooAssets.CreatePackage("Scoped");
+                replacement.Dispose();
+                if (YooAssets.GetPackage("Scoped") != recreated) throw new Exception("Removed newer registration");
+                recreated.Dispose();
                 const string packPath = "user://demo-test.pck";
                 using (var packer = new PckPacker())
                 {
