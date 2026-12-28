@@ -27,9 +27,10 @@ public static class YooAssets
         if (!ProjectSettings.LoadResourcePack(path, replaceFiles))
             throw new System.IO.IOException($"Cannot mount resource pack: {path}");
     }
-    public static ResourcePackage CreatePackage(string name)
+    public static ResourcePackage CreatePackage(string name) => CreatePackage(name, threadedLoading: true);
+    public static ResourcePackage CreatePackage(string name, bool threadedLoading)
     {
-        var package = new ResourcePackage(name);
+        var package = new ResourcePackage(name, threadedLoading);
         if (!Packages.TryAdd(name, package)) throw new InvalidOperationException($"Duplicate package: {name}");
         _snapshot = new List<ResourcePackage>(Packages.Values).ToArray();
         DefaultPackage ??= package;

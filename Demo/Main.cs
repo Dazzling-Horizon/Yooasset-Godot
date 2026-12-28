@@ -94,6 +94,14 @@ public partial class Main : Node
                 catch (OperationCanceledException) { }
             }
             if (package.HandleCount != 0 || package.UnloadUnusedAssets() != 1) throw new Exception("Preload leaked");
+            using (var owner = YooAssets.CreatePackage("Owner", threadedLoading: false))
+            {
+                owner.Register("Badge","res://Demo/Badge.tscn");
+                var deferred = owner.LoadAssetAsync<PackedScene>("Badge");
+                if (deferred.IsCompleted || owner.PendingCount != 1) throw new Exception("Expected main thread queue");
+                using var resolved = await deferred;
+                if (!resolved.IsValid || owner.PendingCount != 0) throw new Exception("Owner queue failed");
+            }
             badge.Text += "\n\n2 packages    /    2 aliases    /    1 shared request\nIndependent cancellation    /    0 retained handles";
             GD.Print("YOOASSET_GODOT_PASS packages=2 requests=0 handles=0");
             if (smoke) GetTree().Quit();

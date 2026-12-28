@@ -43,6 +43,8 @@ var bytes = await otherPackage.LoadRawFileAsync("Raw", token);
 
 将更新驱动放在一个常驻节点上，每帧在主线程调用一次。包名全局唯一。每个包独立维护地址、标签和引用。调用 `GetAssetInfos("ui")` 查询标签，`LoadAssetSync<T>` 同步获取句柄，`LoadRawFile` 读取二进制。使用完毕后释放句柄，切场时调用 `UnloadUnusedAssets()` 移除无句柄的缓存。节点仍持有的资源由 Godot 管理。自定义原始文件需要在 Godot 的导出过滤器中显式包含。
 
+如果宿主要求所有脚本回调都在主线程上，可用 `YooAssets.CreatePackage("Main", threadedLoading: false)`。此时每包每帧处理一个待加载路径，保留请求合并与取消。大场景同步读取可能阻塞当前帧，官方 .NET 客户端默认使用 Godot 后台加载。
+
 本地可信 PCK 可通过 `YooAssets.MountTrustedPack(path)` 在首次读取前挂载，默认保留已有同名文件。挂载对整个进程生效，销毁包不会卸载 PCK。示例测试用 Godot 的 PCKPacker 实际打包并读取数据。
 
 ## 资源收集与自动分包

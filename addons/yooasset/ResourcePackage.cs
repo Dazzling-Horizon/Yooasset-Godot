@@ -28,10 +28,12 @@ public sealed partial class ResourcePackage : IDisposable
     public int CachedCount => _cache.Count;
     public int HandleCount { get; private set; }
 
-    internal ResourcePackage(string name)
+    public bool ThreadedLoading { get; }
+    internal ResourcePackage(string name, bool threadedLoading)
     {
         PackageUpdates.CheckName(name);
         PackageName = name;
+        ThreadedLoading = threadedLoading;
     }
 
     public PackageUpdates ConfigureUpdates(string publicKeyPem, string cacheDirectory, string platform, bool allowTrustedPacks = false)
@@ -131,8 +133,11 @@ public sealed partial class ResourcePackage : IDisposable
         if (!path.StartsWith("res://", StringComparison.Ordinal)) return LoadAssetSync<T>(location);
         if (!_pending.TryGetValue(path, out var request))
         {
-            var error = ResourceLoader.LoadThreadedRequest(path);
-            if (error != Error.Ok) throw new InvalidOperationException($"Load {location} ({path}): {error}");
+            if (ThreadedLoading)
+            {
+                var error = ResourceLoader.LoadThreadedRequest(path);
+                if (error != Error.Ok) throw new InvalidOperationException($"Load {location} ({path}): {error}");
+            }
             _pending[path] = request = new TaskCompletionSource<Resource>();
         }
         var asset = await request.Task.WaitAsync(token);
@@ -167,6 +172,19 @@ public sealed partial class ResourcePackage : IDisposable
         foreach (var path in _frame)
         {
             if (!_pending.TryGetValue(path, out var request)) continue;
+            if (!ThreadedLoading)
+            {
+                // Interpreter hosts may require all C# script callbacks on the owner thread.
+                // Bound work to one scene per frame and retain independent cancellable waiters.
+                _pending.Remove(path);
+                try
+                {
+                    var loaded = ResourceLoader.Load(path) ?? throw new IOException($"Load {path} failed.");
+                    request.TrySetResult(loaded);
+                }
+                catch (Exception error) { request.TrySetException(error); }
+                return;
+            }
             var status = ResourceLoader.LoadThreadedGetStatus(path);
             if (status == ResourceLoader.ThreadLoadStatus.InProgress) continue;
             _pending.Remove(path);
@@ -191,7 +209,7 @@ public sealed partial class ResourcePackage : IDisposable
         foreach (var (path, request) in _pending)
         {
             request.TrySetCanceled();
-            ResourceLoader.LoadThreadedGet(path);
+            if (ThreadedLoading) ResourceLoader.LoadThreadedGet(path);
         }
         _pending.Clear();
         _cache.Clear();
