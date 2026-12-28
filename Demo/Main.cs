@@ -42,6 +42,12 @@ public partial class Main : Node
                 YooAssets.MountTrustedPack(packPath);
                 other.Register("Raw", "res://DLC/demo.bytes");
                 if (other.LoadRawFile("Raw") is not [19, 91]) throw new Exception("PCK content mismatch");
+                if (await other.LoadRawFileAsync("Raw") is not [19, 91]) throw new Exception("Raw async mismatch");
+                using var abort = new CancellationTokenSource();
+                var pending = other.LoadRawFileAsync("Raw", abort.Token);
+                abort.Cancel();
+                try { await pending; throw new Exception("Raw cancellation ignored"); }
+                catch (OperationCanceledException) { }
             }
             package.Register("Badge", "res://Demo/Badge.tscn", "ui");
             package.Register("Alias", "res://Demo/Badge.tscn", "ui");
@@ -69,6 +75,25 @@ public partial class Main : Node
             if (package.UnloadUnusedAssets() != 0 || handle.IsValid) throw new Exception("Live asset was released");
             another.Release();
             if (package.UnloadUnusedAssets() != 1 || package.HandleCount != 0) throw new Exception("Stale handles");
+            using (var group = await package.LoadAllAssetsAsync<PackedScene>("ui"))
+            {
+                if (group.Count != 2 || group["Badge"] != group["Alias"]) throw new Exception("Tag preloading failed");
+                using var scene = await package.LoadSceneAsync("Badge");
+                if (scene.IsActive || scene.Activate(this) is not Label || scene.Instance != scene.Activate(this))
+                    throw new Exception("Staged scene activation failed");
+                scene.Unload();
+                if (scene.IsActive || scene.IsValid) throw new Exception("Staged scene was not released");
+            }
+            using (var stop = new CancellationTokenSource())
+            {
+                try
+                {
+                    using var aborted = await package.LoadAllAssetsAsync<PackedScene>("ui", stop.Token, (_,_) => stop.Cancel());
+                    throw new Exception("Preload cancellation ignored");
+                }
+                catch (OperationCanceledException) { }
+            }
+            if (package.HandleCount != 0 || package.UnloadUnusedAssets() != 1) throw new Exception("Preload leaked");
             badge.Text += "\n\n2 packages    /    2 aliases    /    1 shared request\nIndependent cancellation    /    0 retained handles";
             GD.Print("YOOASSET_GODOT_PASS packages=2 requests=0 handles=0");
             if (smoke) GetTree().Quit();

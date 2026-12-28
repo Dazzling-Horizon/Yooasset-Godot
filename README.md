@@ -27,6 +27,20 @@ public partial class Start : Node
 
 运行示例可点击 Load asset、Release、Clear unused 并按 F3 检查引用。直接 Dispose 包会注销同名注册并令句柄失效。调用方仍应释放句柄。
 
+### 场景、预载与原始文件
+
+```csharp
+// 先预载同一类型的资源。取消或失败时，自动释放本次已取得的所有句柄。
+using var cached = await package.LoadAllAssetsAsync<PackedScene>("ui", token);
+// 不传父节点时暂不实例化。多个 SceneHandle 可同时挂在不同容器下。
+using var scene = await package.LoadSceneAsync("Badge", token: token);
+var instance = scene.Activate(this);
+// 在窗口或关卡结束时释放，示例中 using 作用域结束会自动卸载。
+var bytes = await otherPackage.LoadRawFileAsync("Raw", token);
+```
+
+调用方负责场景的使用期。释放 SceneHandle 会移除场景实例并归还资源句柄，释放批量句柄只结束预载。按标签加载要求匹配的地址类型一致。原始文件分帧读取，每包每帧合计最多 256 KiB，默认单文件上限 64 MiB。可以通过 maxBytes 设置上限。上述操作都需要在主线程驱动 YooAssets.Update。
+
 将更新驱动放在一个常驻节点上，每帧在主线程调用一次。包名全局唯一。每个包独立维护地址、标签和引用。调用 `GetAssetInfos("ui")` 查询标签，`LoadAssetSync<T>` 同步获取句柄，`LoadRawFile` 读取二进制。使用完毕后释放句柄，切场时调用 `UnloadUnusedAssets()` 移除无句柄的缓存。节点仍持有的资源由 Godot 管理。自定义原始文件需要在 Godot 的导出过滤器中显式包含。
 
 本地可信 PCK 可通过 `YooAssets.MountTrustedPack(path)` 在首次读取前挂载，默认保留已有同名文件。挂载对整个进程生效，销毁包不会卸载 PCK。示例测试用 Godot 的 PCKPacker 实际打包并读取数据。

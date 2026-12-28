@@ -24,7 +24,7 @@ public sealed partial class ResourcePackage : IDisposable
     public string PackageName { get; }
     public PackageUpdates? Updates { get; private set; }
     public int PackageVersion => Updates?.ActiveVersion ?? 0;
-    public int PendingCount => _pending.Count;
+    public int PendingCount => _pending.Count + _raw.Count;
     public int CachedCount => _cache.Count;
     public int HandleCount { get; private set; }
 
@@ -37,7 +37,7 @@ public sealed partial class ResourcePackage : IDisposable
     public PackageUpdates ConfigureUpdates(string publicKeyPem, string cacheDirectory, string platform, bool allowTrustedPacks = false)
     {
         ObjectDisposedException.ThrowIf(_closed, this);
-        if (Updates != null || _cache.Count != 0 || _pending.Count != 0)
+        if (Updates != null || _cache.Count != 0 || PendingCount != 0)
             throw new InvalidOperationException("Configure updates once, before loading assets.");
         return Updates = new PackageUpdates(PackageName, platform, publicKeyPem, cacheDirectory, allowTrustedPacks);
     }
@@ -160,6 +160,7 @@ public sealed partial class ResourcePackage : IDisposable
 
     public void Update()
     {
+        PumpRaw();
         if (_closed || _pending.Count == 0) return;
         _frame.Clear();
         _frame.AddRange(_pending.Keys);
@@ -181,6 +182,11 @@ public sealed partial class ResourcePackage : IDisposable
         _closed = true;
         YooAssets.Unregister(this);
         Updates?.Close();
+        while (_raw.TryDequeue(out var pending))
+        {
+            pending.File.Dispose();
+            pending.Result.TrySetCanceled();
+        }
         HandleCount = 0;
         foreach (var (path, request) in _pending)
         {
