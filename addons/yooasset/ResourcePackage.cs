@@ -34,12 +34,12 @@ public sealed class ResourcePackage : IDisposable
         PackageName = name;
     }
 
-    public PackageUpdates ConfigureUpdates(string publicKeyPem, string cacheDirectory, string platform)
+    public PackageUpdates ConfigureUpdates(string publicKeyPem, string cacheDirectory, string platform, bool allowTrustedPacks = false)
     {
         ObjectDisposedException.ThrowIf(_closed, this);
         if (Updates != null || _cache.Count != 0 || _pending.Count != 0)
             throw new InvalidOperationException("Configure updates once, before loading assets.");
-        return Updates = new PackageUpdates(PackageName, platform, publicKeyPem, cacheDirectory);
+        return Updates = new PackageUpdates(PackageName, platform, publicKeyPem, cacheDirectory, allowTrustedPacks);
     }
 
     public void Register(string location, string path, params string[] tags)
@@ -179,6 +179,7 @@ public sealed class ResourcePackage : IDisposable
         if (_closed) return;
         _closed = true;
         YooAssets.Unregister(this);
+        Updates?.Close();
         HandleCount = 0;
         foreach (var (path, request) in _pending)
         {

@@ -102,3 +102,4 @@ finally
     try { await running; } catch (HttpListenerException) { } catch (ObjectDisposedException) { }
     dir.Delete(true);
 }
+await TransferTests.Run();

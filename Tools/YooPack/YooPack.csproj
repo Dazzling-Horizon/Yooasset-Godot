@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../addons/yooasset/PackageUpdates.cs" Link="PackageUpdates.cs"/>
+    <Compile Include="../../addons/yooasset/PackageUpdates*.cs" Link="Core/%(Filename).cs"/>
   </ItemGroup>
 </Project>

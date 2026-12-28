@@ -5,6 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -12,6 +13,10 @@ namespace YooAsset;
 
 public sealed record ContentFile(string Path, long Size, string Sha256)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? Tags { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string[]? Dependencies { get; init; }
     public string Blob => Sha256 + System.IO.Path.GetExtension(Path);
 }
 public sealed record PackageManifest(string Package, string Platform, int Version, ContentFile[] Files, int Format = 1);
@@ -19,7 +24,7 @@ public sealed record SignedManifest(byte[] Payload, byte[] Signature);
 public readonly record struct DownloadProgress(int Completed, int Total, long Bytes, long TotalBytes);
 
 /// <summary>Signed content snapshots. The previous confirmed snapshot survives a failed launch.</summary>
-public sealed class PackageUpdates
+public sealed partial class PackageUpdates
 {
     private sealed record State(int Current = 0, int Previous = 0, int Pending = 0, bool Trying = false, int Rejected = 0);
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false })
@@ -34,15 +39,24 @@ public sealed class PackageUpdates
     public int PendingVersion => _state.Pending;
     public int RejectedVersion => _state.Rejected;
     public string? LastError { get; private set; }
-    private bool _busy;
+    private readonly CancellationTokenSource _lifetime = new();
+    private int _jobs;
+    private bool _busy => Volatile.Read(ref _jobs) != 0;
+    public DownloadOptions Options { get; set; } = new();
+    public bool IsTrial => _state.Trying;
+    public bool IsInstalled(string path) => _paths.ContainsKey(path);
+    internal void Close() => _lifetime.Cancel();
+    private sealed record Snapshot(byte[] Payload, byte[] Signature, string[]? Installed);
+    private readonly bool _allowPacks;
 
-    public PackageUpdates(string name, string platform, string publicKeyPem, string cacheDirectory)
+    public PackageUpdates(string name, string platform, string publicKeyPem, string cacheDirectory, bool allowTrustedPacks = false)
     {
         CheckName(name);
         CheckName(platform);
         _package = name;
         _platform = platform;
         _key = publicKeyPem;
+        _allowPacks = allowTrustedPacks;
         _root = Path.Combine(Path.GetFullPath(cacheDirectory), name, platform);
         Directory.CreateDirectory(Path.Combine(_root, "blobs"));
         if (File.Exists(StatePath))
@@ -61,10 +75,9 @@ public sealed class PackageUpdates
             if (version <= 0) continue;
             try
             {
-                var manifest = Verify(File.ReadAllBytes(ManifestPath(version)));
-                if (manifest.Version != version || !manifest.Files.All(Cached))
-                    throw new InvalidDataException($"Corrupt snapshot {version}");
-                foreach (var item in manifest.Files) _paths.Add("res://" + item.Path, BlobPath(item).Replace('\\', '/'));
+                var installed = ReadInstalled(version);
+                if (!installed.All(Cached)) throw new InvalidDataException($"Corrupt snapshot {version}");
+                Activate(installed);
                 ActiveVersion = version;
                 break;
             }
@@ -135,11 +148,16 @@ public sealed class PackageUpdates
         {
             if (item == null || string.IsNullOrWhiteSpace(item.Path) || item.Path.Length > 240 ||
                 item.Path.Split('/').Any(p => p is "" or "." or ".." || p.Contains('\\') || p.Contains(':') || p.StartsWith('.')) ||
-                Path.GetExtension(item.Path) is not (".bytes" or ".json" or ".png" or ".jpg" or ".webp" or ".wav" or ".ogg") ||
-                item.Sha256 is not { Length: 64 } || !item.Sha256.All(char.IsAsciiHexDigit) ||
+                Path.GetExtension(item.Path) is not (".bytes" or ".json" or ".png" or ".jpg" or ".webp" or ".wav" or ".ogg" or ".pck") ||
+                item.Sha256 is not { Length: 64 } || !item.Sha256.All(char.IsAsciiHexDigit) || item.Sha256 != item.Sha256.ToUpperInvariant() ||
                 item.Size is < 1 or > 268435456 || !unique.Add(item.Path))
                 throw new InvalidDataException($"Invalid or duplicate content: {item?.Path}");
+            if (item.Tags != null) foreach (var tag in item.Tags) CheckName(tag);
         }
+        var exact = manifest.Files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);
+        foreach (var item in manifest.Files)
+            if (item.Dependencies?.Any(d => !exact.Contains(d)) == true)
+                throw new InvalidDataException($"Unknown dependency: {item.Path}");
     }
 
     private PackageManifest Verify(byte[] data)
@@ -152,6 +170,8 @@ public sealed class PackageUpdates
             throw new InvalidDataException("Invalid manifest signature.");
         var manifest = JsonSerializer.Deserialize<PackageManifest>(signed.Payload) ?? throw new InvalidDataException("Empty payload.");
         Validate(manifest);
+        if (!_allowPacks && manifest.Files.Any(f => f.Path.EndsWith(".pck", StringComparison.Ordinal)))
+            throw new InvalidDataException("PCK distribution requires an explicitly trusted publisher.");
         if (manifest.Package != _package || manifest.Platform != _platform)
             throw new InvalidDataException("Wrong package or platform.");
         return manifest;
@@ -178,117 +198,38 @@ public sealed class PackageUpdates
         finally { File.Delete(temp); }
     }
 
-    public async Task<ResourceDownloader> RequestPackageVersionAsync(Uri server, CancellationToken token = default)
+    private void Activate(IEnumerable<ContentFile> installed)
     {
-        if (!server.IsAbsoluteUri || !(server.Scheme == "https" || server.Scheme == "http" && server.IsLoopback)
-            || !server.AbsolutePath.EndsWith('/') || server.Query.Length > 0 || server.Fragment.Length > 0 || server.UserInfo.Length > 0)
-            throw new ArgumentException("Use an HTTPS directory URL ending in /, or HTTP on loopback.");
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        using var response = await Client.GetAsync(new Uri(server, "latest.json"), HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-        response.EnsureSuccessStatusCode();
-        await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
-        using var data = new MemoryStream();
-        var buffer = new byte[16384];
-        int count;
-        while ((count = await input.ReadAsync(buffer, timeout.Token)) != 0)
-        {
-            if (data.Length + count > 4 * 1024 * 1024) throw new InvalidDataException("Manifest too large.");
-            data.Write(buffer, 0, count);
-        }
-        var bytes = data.ToArray();
-        var manifest = Verify(bytes);
-        CheckRelease(manifest.Version, bytes);
-        var files = manifest.Files.DistinctBy(f => f.Blob).Where(f => !Cached(f)).ToArray();
-        return new ResourceDownloader(this, server, bytes, manifest.Version, files);
+        _paths.Clear();
+        foreach (var item in installed) _paths.Add("res://" + item.Path, BlobPath(item).Replace('\\', '/'));
     }
 
-    public sealed class ResourceDownloader
+    private ContentFile[] ReadInstalled(int version)
     {
-        private readonly PackageUpdates _owner;
-        private readonly Uri _server;
-        private readonly byte[] _manifest;
-        private readonly ContentFile[] _files;
-        public int Version { get; }
-        public int TotalDownloadCount => _files.Length;
-        public long TotalDownloadBytes { get; }
-        internal ResourceDownloader(PackageUpdates owner, Uri server, byte[] data, int version, ContentFile[] files)
-        {
-            _owner = owner;
-            _server = server;
-            _manifest = data;
-            Version = version;
-            _files = files;
-            TotalDownloadBytes = files.Sum(f => f.Size);
-        }
+        var data = File.ReadAllBytes(ManifestPath(version));
+        var manifest = Verify(data);
+        if (manifest.Version != version) throw new InvalidDataException($"Wrong snapshot version {version}");
+        var selected = JsonSerializer.Deserialize<Snapshot>(data)!.Installed;
+        if (selected == null) return manifest.Files; // 0.1 full snapshot
+        var names = selected.ToHashSet(StringComparer.Ordinal);
+        var installed = manifest.Files.Where(f => names.Contains(f.Path)).ToArray();
+        if (installed.Length == 0 || installed.Length != names.Count ||
+            manifest.Files.Any(f => f.Tags is not { Length: > 0 } && !names.Contains(f.Path)) ||
+            installed.Any(f => f.Dependencies?.Any(d => !names.Contains(d)) == true))
+            throw new InvalidDataException("Incomplete installed dependency set.");
+        return installed;
+    }
 
-        public async Task BeginDownloadAsync(Action<DownloadProgress>? progress = null, CancellationToken token = default)
-        {
-            token.ThrowIfCancellationRequested();
-            if (_owner._busy || _owner._state.Trying) throw new InvalidOperationException("Busy or unconfirmed launch.");
-            _owner.CheckRelease(Version, _manifest);
-            if (Version == Math.Max(_owner.ActiveVersion, _owner.PendingVersion) && _files.Length == 0) return;
-            _owner._busy = true;
-            try
-            {
-                long downloaded = 0;
-                int done = 0;
-                foreach (var item in _files)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (!_owner.Cached(item))
-                    {
-                        for (int attempt = 0; ; attempt++)
-                        {
-                            try { await Fetch(item, token); break; }
-                            catch (HttpRequestException) when (attempt < 2) { await Task.Delay(250 << attempt, token); }
-                        }
-                    }
-                    downloaded += item.Size;
-                    progress?.Invoke(new(++done, _files.Length, downloaded, TotalDownloadBytes));
-                }
-                token.ThrowIfCancellationRequested();
-                if (!_owner.Verify(_manifest).Files.All(_owner.Cached))
-                    throw new InvalidDataException("Missing or corrupt content after download.");
-                WriteAtomic(_owner.ManifestPath(Version), _manifest);
-                if (Version != _owner.ActiveVersion) _owner.Save(_owner._state with { Pending = Version });
-            }
-            finally { _owner._busy = false; }
-        }
-
-        private async Task Fetch(ContentFile item, CancellationToken token)
-        {
-            var target = _owner.BlobPath(item);
-            var temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(90));
-                var ct = timeout.Token;
-                using var response = await Client.GetAsync(new Uri(_server, "blobs/" + item.Blob), HttpCompletionOption.ResponseHeadersRead, ct);
-                response.EnsureSuccessStatusCode();
-                if (response.Content.Headers.ContentLength is long size && size != item.Size)
-                    throw new InvalidDataException($"Wrong length: {item.Path}");
-                await using var input = await response.Content.ReadAsStreamAsync(ct);
-                using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                long total = 0;
-                await using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
-                {
-                    byte[] buffer = new byte[65536];
-                    int count;
-                    while ((count = await input.ReadAsync(buffer, ct)) != 0)
-                    {
-                        total += count;
-                        if (total > item.Size) throw new InvalidDataException($"Too large: {item.Path}");
-                        hash.AppendData(buffer, 0, count);
-                        await output.WriteAsync(buffer.AsMemory(0, count), ct);
-                    }
-                }
-                if (total != item.Size || Convert.ToHexString(hash.GetHashAndReset()) != item.Sha256)
-                    throw new InvalidDataException($"Wrong hash or length: {item.Path}");
-                File.Move(temp, target, true);
-            }
-            finally { File.Delete(temp); }
-        }
+    private void Install(PackageManifest manifest, byte[] bytes, ContentFile[] chosen)
+    {
+        int version = manifest.Version;
+        CheckRelease(version, bytes);
+        if (version == ActiveVersion || version == PendingVersion)
+            chosen = chosen.UnionBy(ReadInstalled(version), f => f.Path).ToArray();
+        var signed = JsonSerializer.Deserialize<SignedManifest>(bytes)!;
+        var selection = chosen.Length == manifest.Files.Length ? null : chosen.Select(f => f.Path).ToArray();
+        WriteAtomic(ManifestPath(version), JsonSerializer.SerializeToUtf8Bytes(new Snapshot(signed.Payload, signed.Signature, selection)));
+        if (version == ActiveVersion) Activate(chosen);
+        else Save(_state with { Pending = version });
     }
 }
