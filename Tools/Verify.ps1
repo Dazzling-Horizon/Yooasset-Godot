@@ -21,6 +21,11 @@ if($LASTEXITCODE){throw 'Failed to prepare an ephemeral test key'}
 dotnet run --project Tools/YooPack --no-restore -- publish DemoContent Windows-x64 1 artifacts/Packs/DemoContent/Windows-x64/1 "$vlab/game-feed" "$vlab/secret.pem";if($LASTEXITCODE){throw 'pack failure'}
 $bin=New-Item -ItemType Directory -Path "$vlab/release" -Force; $export=& $gd --headless --path . --export-release "Windows Desktop" "$bin/YooAssetGodot.exe" 2>&1; $export | Set-Content "$vlab/export.log"; $export | Select-String '^ERROR:|^WARNING:|savepack .*Demo/Content' | Select-Object -First 6; if($LASTEXITCODE -or $export -match '^ERROR:|^WARNING:'){throw 'export error'}; Get-ChildItem $bin -Name;
 $bin="$vlab/release"
+$null=New-Item -ItemType Directory -Path "$vlab/symbols"
+foreach ($symbol in Get-ChildItem -LiteralPath $bin -Recurse -File -Filter '*.pdb') {
+    Move-Item -LiteralPath $symbol.FullName -Destination "$vlab/symbols"
+}
+& "$PSScriptRoot/CheckWindows.ps1" -Client $bin -Name YooAssetGodot -Report "$vlab/windows-checks.json"
 $cache=Join-Path $vlab ("cache-"+[Guid]::NewGuid().ToString("N"))
 $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0); $listener.Start(); $port=$listener.LocalEndpoint.Port; $listener.Stop()
 function Test-YooRelease([string]$mode,[string]$expect) {

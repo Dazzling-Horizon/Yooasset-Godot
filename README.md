@@ -1,6 +1,6 @@
 # Yooasset-Godot
 
-Godot 4.7.2 .NET / C# / Windows x64 资源管理库。参考 [YooAsset](https://github.com/tuyoogame/YooAsset) 的包、地址、句柄和更新流程独立实现。运行库只依赖 GodotSharp 和 .NET 8。与 Unity 版的 AssetBundle、清单及 API 不直接兼容。
+Godot 4.7.2 .NET / C# / Windows x64 资源管理库。参考 [YooAsset](https://github.com/tuyoogame/YooAsset) 的包、地址、句柄和更新流程独立实现。运行库只依赖 GodotSharp 和 .NET 10 LTS。与 Unity 版的 AssetBundle、清单及 API 不直接兼容。
 
 ## 跑通示例
 
@@ -115,6 +115,14 @@ await plan.BeginDownloadAsync(p => GD.Print($"{p.Bytes}/{p.TotalBytes}"));
 ```
 
 客户端校验 ECDSA 签名、包名、平台、文件长度和 SHA-256。下载进度包含文件数和已写字节数。支持受限并发、失败重试、备站和 HTTP Range 续传。服务端忽略 Range 时从头写入，完整文件校验通过后才替换。下载完成后，下一次启动应用新内容。若首次启动未确认，下一次启动回退。缓存损坏时尝试旧版本，最后回到内置资源。每个缓存目录同时只供一个游戏进程使用。未通过首次启动的版本会被隔离，可发布更高版本，或经过人工确认后调用 `AllowRetry(version)`。同版本不同内容会被拒绝。使用 `InspectCache()` 查看空间，`ClearUnusedCache()` 保护当前、上一版和待启用的快照。传入 true 还会删除残留的部分下载。调用前结束下载任务。
+
+## 版本恢复与发行
+
+`HighestConfirmedVersion` 记录已确认过的最高版本。当前缓存损坏时允许在本地使用上一版或基础包，网络下载仍须符合已确认版本下限。同版本只接受原清单内容。发布方如需恢复历史内容，应以更高版本号重新签发。旧版状态文件在首次启动时迁移。
+
+主状态文件损坏时优先读取恢复副本。两份状态均无法解析时，`RequiresJournalRepair` 为真，客户端使用内置资源，停止在线更新和缓存清理。应保留故障目录供诊断，恢复可信的安装备份或通过发行渠道交付新的基础包。此机制处理普通磁盘故障，不能阻止本机用户清除全部缓存。
+
+使用 .NET 10 SDK。Windows 验证工具会检查打包的实际运行库、缺失组件和误带的开发文件，将调试符号另存到 symbols。将 `YOO_RELEASE_PASS` 输出目录传给 `./Tools/PackWindows.ps1 -Release $release -Version 0.4.0-rc1` 即可生成包含第三方声明的 ZIP、校验报告和 SHA-256。可追加 `-RequireSigned`，要求主程序已具有有效的 Windows 签名。默认生成的演示包用于验证，不能代替产品的签名和发布流程。
 
 ## 验证
 

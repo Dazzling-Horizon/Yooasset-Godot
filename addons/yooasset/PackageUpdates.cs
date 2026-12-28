@@ -26,13 +26,19 @@ public readonly record struct DownloadProgress(int Completed, int Total, long By
 /// <summary>Signed content snapshots. The previous confirmed snapshot survives a failed launch.</summary>
 public sealed partial class PackageUpdates
 {
-    private sealed record State(int Current = 0, int Previous = 0, int Pending = 0, bool Trying = false, int Rejected = 0);
+    // Current may drop when a local file is damaged. The highest confirmed network version must not.
+    private sealed record State(int Current = 0, int Previous = 0, int Pending = 0, bool Trying = false,
+        int Rejected = 0, int Highest = 0, string? Digest = null);
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromSeconds(45) };
     private readonly string _root, _key, _package, _platform;
     private readonly Dictionary<string, string> _paths = new(StringComparer.Ordinal);
     private State _state = new();
     private string StatePath => Path.Combine(_root, "state.json");
+    private string RecoveryPath => Path.Combine(_root, "state.recovery.json");
+    private string? _activeDigest;
+    public int HighestConfirmedVersion => _state.Highest;
+    public bool RequiresJournalRepair { get; }
     private string ManifestPath(int version) => Path.Combine(_root, $"{version}.json");
     private string BlobPath(ContentFile item) => Path.Combine(_root, "blobs", item.Blob);
     public int ActiveVersion { get; private set; }
@@ -59,10 +65,33 @@ public sealed partial class PackageUpdates
         _allowPacks = allowTrustedPacks;
         _root = Path.Combine(Path.GetFullPath(cacheDirectory), name, platform);
         Directory.CreateDirectory(Path.Combine(_root, "blobs"));
-        if (File.Exists(StatePath))
+        var persisted = ReadState(StatePath);
+        if (persisted == null && (File.Exists(StatePath) || File.Exists(RecoveryPath)))
         {
-            try { _state = JsonSerializer.Deserialize<State>(File.ReadAllBytes(StatePath)) ?? new(); }
-            catch (JsonException ex) { LastError = ex.Message; }
+            persisted = ReadState(RecoveryPath);
+            if (persisted == null)
+            {
+                RequiresJournalRepair = true;
+                LastError = "No usable version journal. Repair this installation before updating.";
+                return;
+            }
+            // Restore the primary before the next boot. Leave the known good copy intact.
+            try { WriteAtomic(StatePath, JsonSerializer.SerializeToUtf8Bytes(persisted)); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { LastError = e.Message; }
+        }
+        _state = persisted ?? new();
+        // Migrate journals written before the version floor was introduced.
+        if (_state.Highest < _state.Current)
+        {
+            _state = _state with { Highest = _state.Current };
+            try
+            {
+                var data = File.ReadAllBytes(ManifestPath(_state.Current));
+                if (Verify(data).Version == _state.Current)
+                    _state = _state with { Digest = PayloadDigest(data) };
+            }
+            catch (Exception e) when (IsSnapshotError(e)) { LastError = e.Message; }
+            Save(_state);
         }
         // A process that never reached ConfirmLaunch must not keep trying a bad update.
         if (_state.Trying)
@@ -75,25 +104,32 @@ public sealed partial class PackageUpdates
             if (version <= 0) continue;
             try
             {
-                var installed = ReadInstalled(version);
+                var installed = ReadInstalled(version, out var digest);
                 if (!installed.All(Cached)) throw new InvalidDataException($"Corrupt snapshot {version}");
                 Activate(installed);
+                _activeDigest = digest;
                 ActiveVersion = version;
                 break;
             }
-            catch (Exception e) when (e is InvalidDataException or IOException or CryptographicException or JsonException or ArgumentException)
+            catch (Exception e) when (IsSnapshotError(e))
             {
                 LastError = e.Message;
             }
         }
         if (_state.Pending != 0 && ActiveVersion == _state.Pending) Save(_state with { Trying = true });
-        else if (_state.Current != ActiveVersion) Save(new State(ActiveVersion, Rejected: _state.Rejected));
+        else if (_state.Current != ActiveVersion)
+            Save(_state with { Current = ActiveVersion, Previous = 0, Pending = 0, Trying = false });
         else if (_state.Pending != 0) Save(_state with { Pending = 0 });
     }
 
     public void ConfirmLaunch()
     {
-        if (_state.Trying) Save(new State(ActiveVersion, _state.Current));
+        if (_state.Trying)
+        {
+            if (ActiveVersion < _state.Highest || _activeDigest == null)
+                throw new InvalidDataException("Trial cannot lower the confirmed release.");
+            Save(new State(ActiveVersion, _state.Current, Highest: ActiveVersion, Digest: _activeDigest));
+        }
     }
 
     public void AllowRetry(int version)
@@ -105,8 +141,10 @@ public sealed partial class PackageUpdates
 
     private void CheckRelease(int version, byte[] bytes)
     {
-        if (version < Math.Max(ActiveVersion, PendingVersion))
+        if (RequiresJournalRepair) throw new InvalidDataException("Update journal needs repair.");
+        if (version < Math.Max(HighestConfirmedVersion, Math.Max(ActiveVersion, PendingVersion)))
             throw new InvalidDataException("Refusing an older version.");
+        CheckConfirmedContent(version, bytes);
         if (version <= RejectedVersion && version != ActiveVersion)
             throw new InvalidDataException($"Version {version} quarantined after an unconfirmed launch.");
         var path = ManifestPath(version);
@@ -185,10 +223,49 @@ public sealed partial class PackageUpdates
         return Convert.ToHexString(SHA256.HashData(input)) == item.Sha256;
     }
 
+    private static bool IsSnapshotError(Exception e) =>
+        e is InvalidDataException or IOException or CryptographicException or JsonException or ArgumentException;
+
+    private State? ReadState(string path)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var data = JsonDocument.Parse(File.ReadAllBytes(path));
+            if (data.RootElement.ValueKind != JsonValueKind.Object ||
+                !data.RootElement.TryGetProperty("Current", out _) || !data.RootElement.TryGetProperty("Pending", out _))
+                throw new InvalidDataException("Incomplete update journal.");
+            var value = data.RootElement.Deserialize<State>()!;
+            if (value.Current < 0 || value.Previous < 0 || value.Highest < 0 || value.Pending < 0 ||
+                value.Rejected < 0 || value.Trying && value.Pending == 0 ||
+                value.Pending != 0 && value.Pending < Math.Max(value.Highest, value.Current) ||
+                value.Digest is not null && (value.Digest.Length != 64 || !value.Digest.All(char.IsAsciiHexDigit)))
+                throw new InvalidDataException("Inconsistent update journal.");
+            if (path == RecoveryPath) LastError = "Restored update journal from recovery copy.";
+            return value;
+        }
+        catch (Exception e) when (IsSnapshotError(e)) { LastError = e.Message; return null; }
+    }
+
+    private static string PayloadDigest(byte[] bytes) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.Deserialize<SignedManifest>(bytes)!.Payload));
+
+    private void CheckConfirmedContent(int version, byte[] bytes)
+    {
+        if (version == _state.Highest && _state.Digest != null && PayloadDigest(bytes) != _state.Digest)
+            throw new InvalidDataException($"Version {version} differs from the confirmed snapshot.");
+    }
+
     private void Save(State next)
     {
-        WriteAtomic(StatePath, JsonSerializer.SerializeToUtf8Bytes(next));
+        var data = JsonSerializer.SerializeToUtf8Bytes(next);
+        WriteAtomic(StatePath, data);
         _state = next;
+        try { WriteAtomic(RecoveryPath, data); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            LastError = $"Could not refresh recovery journal: {e.Message}";
+        }
     }
 
     public static void WriteAtomic(string path, byte[] data)
@@ -204,11 +281,15 @@ public sealed partial class PackageUpdates
         foreach (var item in installed) _paths.Add("res://" + item.Path, BlobPath(item).Replace('\\', '/'));
     }
 
-    private ContentFile[] ReadInstalled(int version)
+    private ContentFile[] ReadInstalled(int version) => ReadInstalled(version, out _);
+
+    private ContentFile[] ReadInstalled(int version, out string digest)
     {
         var data = File.ReadAllBytes(ManifestPath(version));
         var manifest = Verify(data);
         if (manifest.Version != version) throw new InvalidDataException($"Wrong snapshot version {version}");
+        CheckConfirmedContent(version, data);
+        digest = PayloadDigest(data);
         var selected = JsonSerializer.Deserialize<Snapshot>(data)!.Installed;
         if (selected == null) return manifest.Files; // 0.1 full snapshot
         var names = selected.ToHashSet(StringComparer.Ordinal);

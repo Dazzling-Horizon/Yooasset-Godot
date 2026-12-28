@@ -42,6 +42,8 @@ public sealed partial class PackageUpdates
 
     private CacheInfo Cache(bool clear, bool partial)
     {
+        if (clear && RequiresJournalRepair)
+            throw new InvalidOperationException("Repair the update journal before clearing cached versions.");
         if (Interlocked.CompareExchange(ref _jobs, 1, 0) != 0) throw new InvalidOperationException("Package busy.");
         try
         {

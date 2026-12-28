@@ -2,3 +2,4 @@
 *.cs text eol=lf
 *.tscn text eol=lf
 *.bytes binary
+Notices/* -text -diff

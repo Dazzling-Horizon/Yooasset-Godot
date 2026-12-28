@@ -33,6 +33,7 @@ public sealed partial class PackageUpdates
 
     public async Task<ResourceDownloader> RequestPackageVersionAsync(Uri server, Uri? fallback, CancellationToken token = default)
     {
+        if (RequiresJournalRepair) throw new InvalidDataException("Update journal needs repair.");
         var servers = fallback == null || server == fallback ? new[] { server } : new[] { server, fallback };
         foreach (var url in servers) ValidateServer(url);
         using var life = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
