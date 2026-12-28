@@ -5,11 +5,18 @@ using System.Threading;
 
 public partial class Main : Node
 {
+    private Dashboard? _dashboard;
     public override async void _Ready()
     {
         var smoke = Array.Exists(OS.GetCmdlineUserArgs(), arg => arg == "--smoke-test");
         try
         {
+            if (Array.Exists(OS.GetCmdlineUserArgs(), a => a == "--release-test"))
+            {
+                await ReleaseTest.Run(OS.GetCmdlineUserArgs());
+                GetTree().Quit();
+                return;
+            }
             var package = YooAssets.CreatePackage("DefaultPackage");
             var other = YooAssets.CreatePackage("Second");
             if (smoke)
@@ -39,6 +46,11 @@ public partial class Main : Node
             package.Register("Badge", "res://Demo/Badge.tscn", "ui");
             package.Register("Alias", "res://Demo/Badge.tscn", "ui");
             other.Register("Badge", "res://Demo/Main.tscn");
+            if (!smoke)
+            {
+                _dashboard = new Dashboard(this, package);
+                return;
+            }
             if (package.GetAssetInfos("ui").Count != 2 || !other.CheckLocationValid("Badge") ||
                 other.GetAssetInfo("Badge") == package.GetAssetInfo("Badge")) throw new Exception("Package isolation");
             using var cancel = new CancellationTokenSource();
@@ -64,5 +76,9 @@ public partial class Main : Node
         catch (Exception ex) { GD.PushError(ex.ToString()); GetTree().Quit(1); }
     }
     public override void _Process(double delta) => YooAssets.Update();
-    public override void _ExitTree() => YooAssets.Destroy();
+    public override void _Input(InputEvent input)
+    {
+        if (input is InputEventKey { Keycode: Key.F3, Pressed: true, Echo: false }) _dashboard?.Toggle();
+    }
+    public override void _ExitTree() { _dashboard?.Close(); YooAssets.Destroy(); }
 }

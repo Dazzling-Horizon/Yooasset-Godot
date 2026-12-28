@@ -7,7 +7,7 @@ using Godot;
 
 namespace YooAsset;
 
-public sealed class ResourcePackage : IDisposable
+public sealed partial class ResourcePackage : IDisposable
 {
     private sealed class Entry(Resource asset)
     {
@@ -81,13 +81,14 @@ public sealed class ResourcePackage : IDisposable
     public bool CheckLocationValid(string location)
     {
         if (!_locations.TryGetValue(location, out var info)) return false;
+        if (_catalog.ContainsKey(location)) return IsAvailable(location);
         var path = ResolvePath(info.AssetPath);
         return ResourceLoader.Exists(path) || Godot.FileAccess.FileExists(path);
     }
 
     public byte[] LoadRawFile(string location)
     {
-        var path = ResolvePath(GetAssetInfo(location).AssetPath);
+        var path = PrepareAsset(location);
         using var file = Godot.FileAccess.Open(path, Godot.FileAccess.ModeFlags.Read)
             ?? throw new IOException($"Cannot read {path} ({Godot.FileAccess.GetOpenError()})");
         return file.GetBuffer(checked((long)file.GetLength()));
@@ -95,7 +96,7 @@ public sealed class ResourcePackage : IDisposable
 
     public AssetHandle<T> LoadAssetSync<T>(string location) where T : Resource
     {
-        var path = ResolvePath(GetAssetInfo(location).AssetPath);
+        var path = PrepareAsset(location);
         if (!_cache.TryGetValue(path, out var entry))
         {
             var asset = path.StartsWith("res://", StringComparison.Ordinal) ? ResourceLoader.Load(path) : LoadContent(path);
@@ -124,7 +125,7 @@ public sealed class ResourcePackage : IDisposable
     public async Task<AssetHandle<T>> LoadAssetAsync<T>(string location, CancellationToken token = default) where T : Resource
     {
         token.ThrowIfCancellationRequested();
-        var path = ResolvePath(GetAssetInfo(location).AssetPath);
+        var path = PrepareAsset(location);
         if (_cache.TryGetValue(path, out var entry)) return Acquire<T>(location, entry);
         // Downloaded images and sound are raw files, not Godot-imported resources.
         if (!path.StartsWith("res://", StringComparison.Ordinal)) return LoadAssetSync<T>(location);
@@ -189,5 +190,9 @@ public sealed class ResourcePackage : IDisposable
         _pending.Clear();
         _cache.Clear();
         _locations.Clear();
+        _catalog.Clear();
+        _bundles.Clear();
+        _mounted.Clear();
+        Catalog = null;
     }
 }

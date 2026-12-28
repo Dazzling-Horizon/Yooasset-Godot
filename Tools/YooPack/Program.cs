@@ -15,12 +15,25 @@ try
         Console.WriteLine("Keys created. Keep the private key outside the project and server.");
         return 0;
     }
-    if (args is not ["build", var package, var platform, var number, var source, var output, var key])
-        throw new ArgumentException("keygen <private.pem> <public.pem> | build <package> <platform> <version> <source> <output> <private.pem>");
+    if (args is not ["build" or "publish", var package, var platform, var number, var source, var output, var key])
+        throw new ArgumentException("keygen <private.pem> <public.pem> | build|publish <package> <platform> <version> <source> <output> <private.pem>");
     signer.ImportFromPem(File.ReadAllText(key));
     var files = new List<ContentFile>();
-    foreach (var path in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+    if (args[0] == "publish")
     {
+        var data = File.ReadAllBytes(Path.Combine(source,"catalog.json"));
+        var catalog = AssetCatalog.Parse(data);
+        if (catalog.Package != package || catalog.Platform != platform || catalog.Version != int.Parse(number))
+            throw new InvalidDataException("Catalog package, version or platform mismatch");
+        files.Add(new ContentFile("catalog.json", data.Length, Convert.ToHexString(SHA256.HashData(data))));
+        var bundles = catalog.Bundles.ToDictionary(b => b.Name);
+        foreach (var b in catalog.Bundles)
+            files.Add(new ContentFile(b.File,b.Size,b.Sha256) { Tags = b.Tags, Dependencies = b.Requires.Select(n => bundles[n].File).ToArray() });
+    }
+    else foreach (var path in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+    {
+        if (Path.GetExtension(path).Equals(".pck", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Use publish with a verified catalog for trusted PCKs.");
         var relative = Path.GetRelativePath(source, path).Replace('\\', '/');
         using var stream = File.OpenRead(path);
         files.Add(new(relative, stream.Length, Convert.ToHexString(SHA256.HashData(stream))));
@@ -43,9 +56,17 @@ try
     Directory.CreateDirectory(Path.Combine(output, "blobs"));
     foreach (var item in files)
     {
-        var data = File.ReadAllBytes(Path.Combine(source, item.Path));
-        if (Convert.ToHexString(SHA256.HashData(data)) != item.Sha256) throw new IOException("Source changed during build.");
-        PackageUpdates.WriteAtomic(Path.Combine(output, "blobs", item.Blob), data);
+        var target = Path.Combine(output,"blobs",item.Blob);
+        string temp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.Copy(Path.Combine(source,item.Path), temp);
+            using (var check = File.OpenRead(temp))
+                if (check.Length != item.Size || Convert.ToHexString(SHA256.HashData(check)) != item.Sha256)
+                    throw new IOException($"Source changed during build: {item.Path}");
+            File.Move(temp, target, true);
+        }
+        finally { File.Delete(temp); }
     }
     PackageUpdates.WriteAtomic(latest, JsonSerializer.SerializeToUtf8Bytes(signed));
     Console.WriteLine($"{package} {platform} v{number} OK ({files.Count} files)");

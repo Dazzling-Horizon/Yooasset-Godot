@@ -9,6 +9,17 @@ public static class YooAssets
 {
     private static readonly Dictionary<string, ResourcePackage> Packages = new(StringComparer.Ordinal);
     private static ResourcePackage[] _snapshot = Array.Empty<ResourcePackage>();
+    private static readonly Dictionary<string, string> Mounted = new(StringComparer.OrdinalIgnoreCase);
+    internal static void MountCatalogPack(string path, CatalogBundle bundle)
+    {
+        // PCK mounts are process-global. An older instance cannot be replaced in a running game.
+        foreach (var file in bundle.Paths)
+            if (Mounted.TryGetValue(file, out var hash) && hash != bundle.Sha256)
+                throw new InvalidOperationException($"Restart required to replace {file}");
+        if (Mounted.ContainsValue(bundle.Sha256)) return;
+        MountTrustedPack(path, replaceFiles: true);
+        foreach (var file in bundle.Paths) Mounted[file] = bundle.Sha256;
+    }
     public static ResourcePackage? DefaultPackage { get; private set; }
     /// <summary>Godot mounts PCK files process-wide. Only mount trusted local packs before loading assets.</summary>
     public static void MountTrustedPack(string path, bool replaceFiles = false)

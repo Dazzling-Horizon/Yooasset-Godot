@@ -1,0 +1,27 @@
+{
+  "Package": "DemoContent",
+  "Platform": "Windows-x64",
+  "Version": 1,
+  "Groups": [
+    {
+      "Name": "Harbor",
+      "Directory": "res://Demo/Content/Harbor",
+      "Include": [
+        "*.tscn"
+      ],
+      "Tags": [
+        "harbor"
+      ]
+    },
+    {
+      "Name": "Range",
+      "Directory": "res://Demo/Content/Range",
+      "Include": [
+        "*.tscn"
+      ],
+      "Tags": [
+        "range"
+      ]
+    }
+  ]
+}
