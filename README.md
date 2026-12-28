@@ -1,4 +1,4 @@
-# yooasset-Godot
+# Yooasset-Godot
 
 Godot 4.7.2 .NET / C# / Windows x64 资源管理库。参考 [YooAsset](https://github.com/tuyoogame/YooAsset) 的包、地址、句柄和更新流程独立实现。运行库只依赖 GodotSharp 和 .NET 8。与 Unity 版的 AssetBundle、清单及 API 不直接兼容。
 
