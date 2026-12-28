@@ -97,10 +97,15 @@ public partial class Main : Node
             using (var owner = YooAssets.CreatePackage("Owner", threadedLoading: false))
             {
                 owner.Register("Badge","res://Demo/Badge.tscn");
+                using var cancelOne = new CancellationTokenSource();
+                var skipped = owner.LoadAssetAsync<PackedScene>("Badge", cancelOne.Token);
                 var deferred = owner.LoadAssetAsync<PackedScene>("Badge");
                 if (deferred.IsCompleted || owner.PendingCount != 1) throw new Exception("Expected main thread queue");
+                cancelOne.Cancel();
+                try { await skipped; throw new Exception("Ignored main thread cancellation"); }
+                catch (OperationCanceledException) { }
                 using var resolved = await deferred;
-                if (!resolved.IsValid || owner.PendingCount != 0) throw new Exception("Owner queue failed");
+                if (!resolved.IsValid || owner.PendingCount != 0 || owner.HandleCount != 1) throw new Exception("Owner queue failed");
             }
             badge.Text += "\n\n2 packages    /    2 aliases    /    1 shared request\nIndependent cancellation    /    0 retained handles";
             GD.Print("YOOASSET_GODOT_PASS packages=2 requests=0 handles=0");

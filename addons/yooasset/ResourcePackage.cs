@@ -140,7 +140,9 @@ public sealed partial class ResourcePackage : IDisposable
             }
             _pending[path] = request = new TaskCompletionSource<Resource>();
         }
-        var asset = await request.Task.WaitAsync(token);
+        // In owner-thread mode the queued read itself is the cancellation boundary.
+        // Avoid dispatching a WaitAsync cancellation continuation to a worker thread.
+        var asset = ThreadedLoading ? await request.Task.WaitAsync(token) : await request.Task;
         token.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(_closed, this);
         if (!_cache.TryGetValue(path, out entry)) _cache[path] = entry = new Entry(asset);
